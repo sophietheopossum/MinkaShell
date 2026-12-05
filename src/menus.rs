@@ -279,11 +279,13 @@ fn battery_now() -> (f64, bool, bool) {
 }
 
 /// The bar's line and track: red when low, purple while charging, muted
-/// otherwise.
+/// otherwise. Charging is a state, not a choice, so it keeps Proustite's
+/// purple, as the bolt and the "charging" text do, where the scheme's
+/// `secondary` roles are red now.
 fn battery_colors(c: &ColorScheme) -> (Color, Color) {
     match battery_now() {
         (_, _, true) => (c.primary, c.primary_container),
-        (_, true, _) => (c.secondary, c.secondary_container),
+        (_, true, _) => (color(PURPLE), color(PURPLE_DIM)),
         _ => (c.on_surface_variant, c.outline_variant),
     }
 }
