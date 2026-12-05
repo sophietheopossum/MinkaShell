@@ -277,7 +277,7 @@ impl AppState {
     }
 
     fn poll_settings(&self, force: bool) {
-        let Some(path) = settings::settings_path() else {
+        let Some(path) = minka_settings::path() else {
             return;
         };
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();

@@ -6,6 +6,7 @@
 //! reparses on change, matching the QML's reset-on-missing/malformed rules.
 
 use anti_webui::shell::prelude::*;
+use minka_settings::Layout;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -22,7 +23,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            layout: "auto".to_owned(),
+            layout: Layout::Auto.name().to_owned(),
             wallpaper: String::new(),
             workspaces_enabled: true,
         }
@@ -30,55 +31,33 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The three keys the shell reads, each by the rule of the
+    /// `minka-settings` crate, which MinkaConf, MinkaMon and the compositor
+    /// read them by too. Text that is not JSON is the defaults.
     pub fn parse(text: &str) -> Self {
         let Ok(data) = serde_json::from_str::<Value>(text) else {
             return Self::default();
         };
-        let layout = match data
-            .get("shell")
-            .and_then(|s| s.get("layout"))
-            .and_then(Value::as_str)
-        {
-            Some("duo") => "duo",
-            Some("general") => "general",
-            _ => "auto",
-        }
-        .to_owned();
-        let wallpaper = data
-            .get("shell")
-            .and_then(|s| s.get("wallpaper"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let workspaces_enabled = !matches!(
-            data.get("workspaces")
-                .and_then(|w| w.get("enabled"))
-                .and_then(Value::as_bool),
-            Some(false)
-        );
         Self {
-            layout,
-            wallpaper,
-            workspaces_enabled,
+            layout: Layout::of(&data).name().to_owned(),
+            wallpaper: minka_settings::wallpaper(&data).to_owned(),
+            workspaces_enabled: minka_settings::workspaces_enabled(&data),
         }
     }
 
+    /// The settings of the file (`minka_settings::path`), or the defaults
+    /// when there is no home or the file cannot be read.
     pub fn load() -> Self {
-        settings_path()
+        minka_settings::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map_or_else(Self::default, |text| Self::parse(&text))
     }
 }
 
-pub fn settings_path() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(|home| PathBuf::from(home).join(".config/minka-settings.json"))
-}
-
 /// ScreenPad is matched by shape, never by connector name (UX482: 1920x515).
+/// The rule is `minka_settings::is_screenpad`, over the logical size.
 pub fn is_screenpad(output: &Output) -> bool {
-    output.logical_size.height <= 600 && output.logical_size.width >= 1600
+    minka_settings::is_screenpad(output.logical_size.width, output.logical_size.height)
 }
 
 pub fn screenpad_present(all: &[Output]) -> bool {
