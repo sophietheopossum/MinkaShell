@@ -181,26 +181,30 @@ pub fn workspaces(state: AppState, monitor: String, wrap: bool) -> impl IntoView
 pub fn focused_title(state: AppState, monitor: String) -> Div {
     let view_state = state.clone();
     div().child(dyn_view(move || {
-        let row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(6.0_f32)
-            .max_w(340.0)
-            .overflow_hidden();
-        let Some(win) = focused_now(&view_state, &monitor) else {
-            return row;
-        };
-        let row = match app_icon_path(&win.app_id, 32) {
-            Some(path) => row.child(img(path).w(16.0).h(16.0).object_fit(ObjectFit::Contain)),
-            None => row,
-        };
-        row.child(div().max_w(320.0).overflow_hidden().child(ui_text(
-            elide(&win.title, 320.0, FONT_SIZE - 1.0),
-            FONT_SIZE - 1.0,
-            TEXT_MUTED,
-        )))
+        let focused = focused_now(&view_state, &monitor);
+        title_row(focused.map(|win| (app_icon_path(&win.app_id, 32), win.title)))
     }))
+}
+
+/// The focused window's icon, if it has one, and its title, in a row at most
+/// 340 wide; with no focused window, the row with nothing in it. The title
+/// is one line of at most 320, and a longer one ends in "…" (`one_line`).
+fn title_row(focused: Option<(Option<PathBuf>, String)>) -> Div {
+    let row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(6.0_f32)
+        .max_w(340.0)
+        .overflow_hidden();
+    let Some((icon, title)) = focused else {
+        return row;
+    };
+    let row = match icon {
+        Some(path) => row.child(img(path).w(16.0).h(16.0).object_fit(ObjectFit::Contain)),
+        None => row,
+    };
+    row.child(one_line(320.0, ui_text(title, FONT_SIZE - 1.0, TEXT_MUTED)))
 }
 
 fn control_button(body: &'static str, glyph: &'static str, on_click: impl Fn() + 'static) -> Div {
@@ -611,13 +615,12 @@ pub fn updates_pill(state: AppState) -> Div {
     }))
 }
 
+/// The bar's session dot, which the Duo side column shows too: the disc
+/// MinkaConf's column has (`proustite::session_dot`), `redDim` once the
+/// compositor has answered with its windows and `red` until then and after
+/// its socket has gone.
 pub fn health_dot(state: AppState) -> Div {
-    div()
-        .w(7.0)
-        .h(7.0)
-        .rounded(3.5_f32)
-        .transition(Transition::ms(200))
-        .dyn_style(move |s| s.bg(color(if state.ipc_ready.get() { RED_DIM } else { RED })))
+    session_dot(move || state.ipc_ready.get())
 }
 
 pub fn bar_body(state: AppState, output: Output) -> Div {
@@ -669,4 +672,60 @@ pub fn bar_body(state: AppState, output: Output) -> Div {
                 .h(1.0)
                 .bg(color(LINE)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::tests::*;
+    use anti_webui::core::Ui;
+    use anti_webui::core::geometry::Scale;
+
+    /// The bar's title row for a window titled `title`, held as
+    /// `focused_title` holds it: in a box of its own that is an item of a row
+    /// with room to spare.
+    fn title_in_a_bar(scale: Scale, icon: bool, title: &'static str) -> Ui {
+        headless(scale, move || {
+            let icon = icon.then(|| PathBuf::from(NO_PICTURE));
+            div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(12.0_f32)
+                .child(div().child(title_row(Some((icon, title.to_owned())))))
+        })
+    }
+
+    #[test]
+    fn a_long_window_title_ends_in_an_ellipsis_inside_the_bars_row_and_a_short_one_is_whole() {
+        for scale in SCALES {
+            for icon in [false, true] {
+                let drawn = titles(&painted(&mut title_in_a_bar(scale, icon, LONG)));
+                // Alone in the row the title has its 320. After an icon it
+                // has what the icon and the gap leave of the row's 340.
+                let left = drawn[0].1;
+                let right = scale.px(if icon { 340.0 } else { 320.0 }) as f32;
+                if icon {
+                    assert!(left >= scale.px(16.0) as f32, "{scale:?}: {left}");
+                } else {
+                    assert!(left.abs() < 1.0, "{scale:?}: {left}");
+                }
+                let kept = assert_cut(scale, &drawn, LONG, right, right - left);
+                // More of it shows than a count of characters let through.
+                let before = counted(scale, LONG, 320.0);
+                assert!(kept > before, "{scale:?}, {icon}: {kept} and {before}");
+
+                let drawn = titles(&painted(&mut title_in_a_bar(scale, icon, SHORT)));
+                assert_eq!(
+                    glyphs(&drawn),
+                    glyphs(&alone(scale, SHORT)),
+                    "{scale:?}, {icon}"
+                );
+            }
+            // No window is focused: nothing is drawn.
+            let mut none = headless(scale, || div().size_full().child(title_row(None)));
+            assert!(titles(&painted(&mut none)).is_empty(), "{scale:?}");
+        }
+    }
 }

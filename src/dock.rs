@@ -16,12 +16,23 @@ use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const SPACING: f32 = 6.0;
 const CHIP_H: f32 = 32.0;
 const STRIP_H: f32 = 40.0;
+/// A chip's title is one line of at most this.
+const TITLE_MAX_W: f32 = 150.0;
+/// The widest a chip is: its border (1 on each side), its padding (8 on
+/// each side), its icon (20), the gap (7) and a title at its longest.
+const CHIP_MAX_W: f32 = 2.0 + 16.0 + 20.0 + 7.0 + TITLE_MAX_W;
+/// The room the chips are laid out in, at least (`chip_room`): the widest
+/// chip, and 4 more, since each of a chip's seven lengths is rounded to
+/// whole pixels by itself at a scale that is not whole, so their sum can be
+/// a few pixels over the rounded total.
+const CHIP_ROOM: f32 = CHIP_MAX_W + 4.0;
 const CANCEL_BAND: f32 = 48.0;
 const EDGE_ZONE: f32 = 40.0;
 const MAX_SCROLL_SPEED: f32 = 900.0;
@@ -351,11 +362,15 @@ struct ChipStyle {
     dimmed: bool,
 }
 
+/// A window's chip, `left` along the row: its icon, if it has one, and its
+/// title. The chip is as wide as what is in it, which `on_resized` hands to
+/// the row (`DockLocal::widths`).
 fn chip_view(
     local: Rc<RefCell<DockLocal>>,
     frame: Signal<u64>,
     id: String,
     win: Win,
+    icon: Option<PathBuf>,
     left: f32,
     style: ChipStyle,
 ) -> Div {
@@ -413,25 +428,55 @@ fn chip_view(
                 1.0
             })
         });
-    let chip = match app_icon_path(&win.app_id, 40) {
+    let chip = match icon {
         Some(path) => chip.child(img(path).w(20.0).h(20.0).object_fit(ObjectFit::Contain)),
         None => chip,
     };
-    // Not to wrap: a chip is laid out inside the row, whose width is the sum
-    // of the chips', so a lone chip with wrapping text could never be
-    // measured wider than it first came out, and broke its title in two.
-    let chip = chip.child(
-        div()
-            .max_w(150.0)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .child(ui_text(
-                elide(win.label(), 150.0, FONT_SIZE - 1.0),
-                FONT_SIZE - 1.0,
-                if lifted || focused { TEXT } else { TEXT_MUTED },
-            )),
-    );
+    // One line, never wrapped, that ends in "…" past `TITLE_MAX_W`. Such a
+    // line gives way to its room, so the chips are laid out in a box with
+    // room for the widest of them (`chip_room`).
+    let chip = chip.child(one_line(
+        TITLE_MAX_W,
+        ui_text(
+            win.label(),
+            FONT_SIZE - 1.0,
+            if lifted || focused { TEXT } else { TEXT_MUTED },
+        ),
+    ));
     track_hover(chip, hovered)
+}
+
+/// The box the chips of a row `total` wide are placed in: at the row's
+/// origin, as high, as wide, and never narrower than [`CHIP_ROOM`].
+///
+/// A chip is as wide as what is in it, but the toolkit lays out a box that
+/// is placed by hand in no more than the width of the box it is placed in,
+/// and a title that ends in "…" gives way before its chip sticks out. The
+/// row is exactly as wide as its chips were last measured. Placed in the
+/// row, a chip alone in it whose title has grown would be laid out in its
+/// old width, its title cut there, and measured at that width again: it
+/// could shrink and never grow. (A wrapped title did the same and broke in
+/// two, which is why the title has not wrapped since.) Here every chip has
+/// the room to be measured as wide as it is.
+fn chip_room(total: f32) -> Div {
+    div()
+        .absolute()
+        .left(0.0)
+        .top(0.0)
+        .h(STRIP_H)
+        .w(total.max(CHIP_ROOM))
+}
+
+/// The row of chips, `total` wide, which is what the scroller takes its
+/// extent from. `placed` is what it holds (the chips, and what is drawn
+/// under and between them), each placed by hand from the row's left end, in
+/// the room the chips are laid out in (`chip_room`).
+fn strip_row(total: f32, placed: Vec<Div>) -> Div {
+    div()
+        .relative()
+        .h(STRIP_H)
+        .dyn_style(move |s| s.w(total))
+        .child(chip_room(total).children(placed))
 }
 
 pub fn dock_model(state: &AppState, monitor: &str) -> DockModel {
@@ -735,9 +780,9 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
     let strip_local = Rc::clone(&local);
     let strip_monitor = monitor.clone();
     // The chip row. A scroller takes its extent from its direct children
-    // only, and a dyn_view is a fragment, so `inner` below, which carries the
-    // row's width, counts as the scroller's child. (Wrapped in a box as wide
-    // as the viewport, the row had nothing to scroll.)
+    // only, and a dyn_view is a fragment, so the row it builds (`strip_row`),
+    // which carries the row's width, counts as the scroller's child. (Wrapped
+    // in a box as wide as the viewport, the row had nothing to scroll.)
     let chips = dyn_view(move || {
         let _ = frame.get();
         let model = dock_model(&strip_state, &strip_monitor);
@@ -814,9 +859,11 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
             .as_ref()
             .and_then(|id| model.group_of.get(id))
             .cloned();
-        let mut inner = div().relative().h(STRIP_H).dyn_style(move |s| s.w(total));
+        // What the row holds, in the order it is drawn: where a dragged chip
+        // would land, then each chip, after the line that starts its group.
+        let mut placed: Vec<Div> = Vec::new();
         if let Some(plan) = &plan {
-            inner = inner.child(
+            placed.push(
                 div()
                     .absolute()
                     .left(plan.landing_x)
@@ -836,7 +883,7 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
             let shift = shifts.get(id).copied().unwrap_or(0.0);
             let group_start = i > 0 && model.group_of.get(id) != model.group_of.get(&shown[i - 1]);
             if group_start && drag_id.is_none() && pending_id.is_none() {
-                inner = inner.child(
+                placed.push(
                     div()
                         .absolute()
                         .left(slot.x + shift - 4.0)
@@ -848,11 +895,12 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
             }
             let lifted = drag_id.as_deref() == Some(id.as_str());
             let dimmed = drag_group.is_some() && model.group_of.get(id) != drag_group.as_ref();
-            inner = inner.child(chip_view(
+            placed.push(chip_view(
                 Rc::clone(&strip_local),
                 frame,
                 id.clone(),
                 win.clone(),
+                app_icon_path(&win.app_id, 40),
                 slot.x + shift,
                 ChipStyle {
                     lifted,
@@ -861,7 +909,7 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
                 },
             ));
         }
-        inner
+        strip_row(total, placed)
     });
 
     // Strip-wide pointer handling (QML's stripArea). Handlers live on a
@@ -1308,41 +1356,14 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
         let Some(win) = model.by_id.get(&menu_id) else {
             return div();
         };
-        let title = win.label().to_owned();
         let close_state = menu_state.clone();
         let close_id = menu_id.clone();
         let dismiss_local = Rc::clone(&menu_local);
-        let card = div()
-            .w(200.0)
-            .rounded(8.0_f32)
-            .bg(bar_bg())
-            .border(1.0_f32)
-            .border_color(color(LINE))
-            .flex()
-            .flex_col()
-            .p(8.0_f32)
-            .gap(6.0_f32)
-            .child(div().max_w(184.0).overflow_hidden().child(ui_text(
-                elide(&title, 184.0, FONT_SIZE - 1.0),
-                FONT_SIZE - 1.0,
-                TEXT_MUTED,
-            )))
-            .child(div().h(1.0).w_full().bg(color(LINE)))
-            .child(
-                div()
-                    .h(24.0)
-                    .rounded(5.0_f32)
-                    .flex()
-                    .items_center()
-                    .px(8.0_f32)
-                    .cursor(CursorIcon::Pointer)
-                    .on_click(move |_| {
-                        close_state.ipc.close_window(&close_id);
-                        dismiss_local.borrow_mut().menu_win = None;
-                        frame.update(|n| *n += 1);
-                    })
-                    .child(ui_text("close window", FONT_SIZE - 1.0, RED)),
-            );
+        let card = menu_card(win.label(), move || {
+            close_state.ipc.close_window(&close_id);
+            dismiss_local.borrow_mut().menu_win = None;
+            frame.update(|n| *n += 1);
+        });
         let dismiss_local = Rc::clone(&menu_local);
         div().child(
             popup()
@@ -1368,9 +1389,42 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
     }))
 }
 
+/// A chip's menu: the window's title, a line, and "close window", which
+/// does `on_close`. The card is 200 wide, and the title one line of what its
+/// border and padding leave of that; a longer one ends in "…" (`one_line`).
+fn menu_card(title: &str, on_close: impl Fn() + 'static) -> Div {
+    div()
+        .w(200.0)
+        .rounded(8.0_f32)
+        .bg(bar_bg())
+        .border(1.0_f32)
+        .border_color(color(LINE))
+        .flex()
+        .flex_col()
+        .p(8.0_f32)
+        .gap(6.0_f32)
+        .child(one_line(184.0, ui_text(title, FONT_SIZE - 1.0, TEXT_MUTED)))
+        .child(div().h(1.0).w_full().bg(color(LINE)))
+        .child(
+            div()
+                .h(24.0)
+                .rounded(5.0_f32)
+                .flex()
+                .items_center()
+                .px(8.0_f32)
+                .cursor(CursorIcon::Pointer)
+                .on_click(move |_| on_close())
+                .child(ui_text("close window", FONT_SIZE - 1.0, RED)),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::tests::*;
+    use anti_webui::core::Ui;
+    use anti_webui::core::geometry::Scale;
+    use anti_webui::core::scene::Scene;
 
     fn setup() -> (Vec<String>, HashMap<String, String>, Vec<Slot>) {
         let ids: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
@@ -1499,5 +1553,153 @@ mod tests {
         };
         assert!(!move_satisfied(&ids, &empty, &mv));
         assert!(pending_plan(&ids, &empty, &slots, &mv).is_some());
+    }
+
+    /// A chip alone in a row `row_w` wide, as the strip builds the two, on a
+    /// `Ui` with no window, and the dock's notes, where the width the chip
+    /// is measured at goes.
+    fn lone_chip(
+        scale: Scale,
+        row_w: f32,
+        title: &str,
+        icon: bool,
+    ) -> (Ui, Rc<RefCell<DockLocal>>) {
+        let local: Rc<RefCell<DockLocal>> = Rc::default();
+        let (notes, title) = (Rc::clone(&local), title.to_owned());
+        let ui = headless(scale, move || {
+            let win = Win {
+                id: "w".into(),
+                title,
+                ..Win::default()
+            };
+            let style = ChipStyle {
+                lifted: false,
+                cancel_armed: false,
+                dimmed: false,
+            };
+            let icon = icon.then(|| PathBuf::from(NO_PICTURE));
+            let chip = chip_view(notes, signal(0), "w".into(), win, icon, 0.0, style);
+            div().size_full().child(strip_row(row_w, vec![chip]))
+        });
+        (ui, local)
+    }
+
+    /// A chip's box in a scene: the one with a border that is as high as a
+    /// chip.
+    fn chip_box(scene: &Scene, scale: Scale) -> RectI {
+        let found: Vec<RectI> = quads(scene)
+            .into_iter()
+            .filter(|q| q.border_widths != [0; 4] && q.rect.height == scale.px(CHIP_H))
+            .map(|q| q.rect)
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0]
+    }
+
+    /// What is around a chip's icon and title, across: its border and its
+    /// padding, on one side.
+    fn chip_edge(scale: Scale) -> i32 {
+        scale.px_min1(1.0) + scale.px(8.0)
+    }
+
+    /// A chip alone is laid out in the row its own last width made. Its
+    /// title gives way to the room there is, so in the row itself a chip
+    /// whose title had grown was cut to its old width and measured at that
+    /// again (`chip_room`).
+    #[test]
+    fn a_chip_alone_is_as_wide_as_what_is_in_it_whatever_its_row_was() {
+        for scale in SCALES {
+            // An icon and a title too long for its 150: the widest chip.
+            let widest =
+                2 * chip_edge(scale) + scale.px(20.0) + scale.px(7.0) + scale.px(TITLE_MAX_W);
+            // The row as a short title left it, as the chip is guessed
+            // before it is measured (`estimate_width`), and with room.
+            for row_w in [60.0, 193.0, 400.0] {
+                let (mut ui, local) = lone_chip(scale, row_w, LONG, true);
+                let scene = painted(&mut ui);
+                let chip = chip_box(&scene, scale);
+                assert_eq!(chip.width, widest, "{scale:?}, a row of {row_w}");
+                // The row is told that width, and is as wide next time.
+                let told = local.borrow().widths["w"];
+                let logical = widest as f32 / scale.as_f32();
+                assert!((told - logical).abs() < 0.01, "{scale:?}: {told}");
+                // The title has its 150, and ends in "…" inside them.
+                let room = scale.px(TITLE_MAX_W) as f32;
+                let right = (chip.right() - chip_edge(scale)) as f32;
+                let drawn = titles(&scene);
+                let left = drawn[0].1;
+                assert!((left - (right - room)).abs() < 1.0, "{scale:?}: {left}");
+                let kept = assert_cut(scale, &drawn, LONG, right, room);
+                // More of it shows than a count of characters let through.
+                let before = counted(scale, LONG, TITLE_MAX_W);
+                assert!(kept > before, "{scale:?}: {kept} and {before}");
+            }
+            // That chip is what the room is made for.
+            assert!(widest <= scale.px(CHIP_ROOM), "{scale:?}: {widest}");
+        }
+        assert_eq!(chip_edge(Scale::ONE) * 2 + 20 + 7 + 150, CHIP_MAX_W as i32);
+    }
+
+    #[test]
+    fn a_chips_short_title_is_drawn_whole_and_the_chip_is_no_wider() {
+        for scale in SCALES {
+            let whole = alone(scale, SHORT);
+            for icon in [false, true] {
+                let (mut ui, local) = lone_chip(scale, 60.0, SHORT, icon);
+                let scene = painted(&mut ui);
+                let drawn = titles(&scene);
+                assert_eq!(glyphs(&drawn), glyphs(&whole), "{scale:?}, {icon}");
+                // The chip ends its padding and border after the title's
+                // box, which is as wide as the title, to the pixel above.
+                let chip = chip_box(&scene, scale);
+                let before = if icon {
+                    scale.px(20.0) + scale.px(7.0)
+                } else {
+                    0
+                };
+                let title_w = chip.width - 2 * chip_edge(scale) - before;
+                let left = (chip.x + chip_edge(scale) + before) as f32;
+                assert!((drawn[0].1 - left).abs() < 1.0, "{scale:?}: {drawn:?}");
+                assert!(title_w < scale.px(TITLE_MAX_W), "{scale:?}: {title_w}");
+                let told = local.borrow().widths["w"];
+                let logical = chip.width as f32 / scale.as_f32();
+                assert!((told - logical).abs() < 0.01, "{scale:?}: {told}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_menus_title_ends_in_an_ellipsis_inside_its_card_and_a_short_one_is_whole() {
+        let card = |scale: Scale, title: &'static str| {
+            headless(scale, move || {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .child(menu_card(title, || {}))
+            })
+        };
+        for scale in SCALES {
+            let scene = painted(&mut card(scale, LONG));
+            let boxes: Vec<RectI> = quads(&scene)
+                .into_iter()
+                .filter(|q| q.border_widths != [0; 4] && q.rect.width == scale.px(200.0))
+                .map(|q| q.rect)
+                .collect();
+            assert_eq!(boxes.len(), 1, "{scale:?}: {boxes:?}");
+            // What the card's border and padding leave of its 200.
+            let right = (boxes[0].right() - chip_edge(scale)) as f32;
+            let room = (boxes[0].width - 2 * chip_edge(scale)) as f32;
+            let drawn = titles(&scene);
+            let left = drawn[0].1;
+            assert!((left - (right - room)).abs() < 1.0, "{scale:?}: {left}");
+            let kept = assert_cut(scale, &drawn, LONG, right, room);
+            let before = counted(scale, LONG, 184.0);
+            assert!(kept > before, "{scale:?}: {kept} and {before}");
+
+            let drawn = titles(&painted(&mut card(scale, SHORT)));
+            assert_eq!(glyphs(&drawn), glyphs(&alone(scale, SHORT)), "{scale:?}");
+        }
     }
 }
