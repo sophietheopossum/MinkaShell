@@ -11,6 +11,7 @@
 
 use crate::bar::assets_dir;
 use crate::menus::menu_card;
+use crate::settings::state_home;
 use crate::state::AppState;
 use crate::theme::*;
 use anti_webui::prelude::*;
@@ -133,15 +134,7 @@ fn app_mute_script() -> PathBuf {
 }
 
 fn stream_properties_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|home| PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(base.join("wireplumber/stream-properties"))
+    Some(state_home()?.join("wireplumber/stream-properties"))
 }
 
 fn run_saved_list(local: Rc<RefCell<StatusLocal>>, frame: Signal<u64>) {

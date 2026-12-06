@@ -8,6 +8,7 @@
 use anti_webui::shell::prelude::*;
 use minka_settings::Layout;
 use serde_json::Value;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,15 +133,23 @@ pub fn syu_state_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("MINKA_SYU_STATE").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    let base = std::env::var_os("XDG_STATE_HOME")
+    Some(state_home()?.join("minka-syu/state.json"))
+}
+
+/// The XDG state directory: `XDG_STATE_HOME`, else `~/.local/state`. An
+/// empty variable counts as unset.
+pub(crate) fn state_home() -> Option<PathBuf> {
+    state_home_for(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+}
+
+fn state_home_for(state_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    state_home
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
+            home.filter(|v| !v.is_empty())
                 .map(|home| PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(base.join("minka-syu/state.json"))
+        })
 }
 
 /// MinkaSyu UI directory for the updates-pill launch command.
@@ -179,5 +188,19 @@ mod tests {
             r#"{"updates":[{"name":"a"},{"name":"b","held":true},{"name":"c","superseded_by":["d"]},{"name":"d","superseded_by":[]}]}"#,
         );
         assert_eq!(held.count, 2);
+    }
+
+    #[test]
+    fn state_home_rule() {
+        let os = |s: &str| Some(OsString::from(s));
+        let home = Some(PathBuf::from("/h/.local/state"));
+        assert_eq!(
+            state_home_for(os("/s"), os("/h")),
+            Some(PathBuf::from("/s"))
+        );
+        assert_eq!(state_home_for(None, os("/h")), home);
+        assert_eq!(state_home_for(os(""), os("/h")), home);
+        assert_eq!(state_home_for(None, os("")), None);
+        assert_eq!(state_home_for(os(""), None), None);
     }
 }
