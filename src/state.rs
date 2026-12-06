@@ -400,8 +400,9 @@ fn screens() -> Vec<Output> {
 mod tests {
     use super::*;
     use crate::ipc::tests::{ARRIVED, wait};
+    use anti_webui::app::headless::start_root_with;
     use anti_webui::core::Ui;
-    use anti_webui::core::window::{WindowId, current_window, in_window, start_root, take_opens};
+    use anti_webui::core::window::{WindowId, in_window, take_opens};
     use minka_ipc::fake::Fake;
     use serde_json::{Value, json};
 
@@ -426,21 +427,13 @@ mod tests {
     /// link is to `fake`. The ticker is set up as in the shell and never
     /// fires: a test runs the channel and no timer (`wait`).
     fn shell(fake: &Fake) -> Running {
-        let made: Rc<RefCell<Option<AppState>>> = Rc::default();
-        let out = made.clone();
         let socket = fake.socket.clone();
-        let handle = current_window();
-        let root = handle.id();
-        start_root(
-            handle,
-            Box::new(move || {
-                let state = AppState::with(Settings::default(), SyuState::default());
-                state.start_ipc(Some(socket));
-                schedule(state.clone());
-                *out.borrow_mut() = Some(state);
-            }),
-        );
-        let state = made.borrow_mut().take().expect("the root ran");
+        let (state, root) = start_root_with(move || {
+            let state = AppState::with(Settings::default(), SyuState::default());
+            state.start_ipc(Some(socket));
+            schedule(state.clone());
+            state
+        });
         Running { state, root }
     }
 

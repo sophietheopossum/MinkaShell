@@ -65,11 +65,15 @@ pub fn elide(text: &str, max_px: f32, font_size: f32) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use anti_webui::app::headless::{first_frame, placed_glyph_runs};
     use anti_webui::core::Ui;
-    use anti_webui::core::event::WindowEvent;
     use anti_webui::core::geometry::{Scale, SizeI};
-    use anti_webui::core::scene::{Primitive, Quad, Scene};
+    use anti_webui::core::scene::Scene;
     use std::time::Instant;
+
+    // The boxes of a scene and of the layers in it, where they are in the
+    // window: the toolkit's, which the other tests take from here.
+    pub(crate) use anti_webui::app::headless::quads;
 
     /// The size the bar's window title, a dock chip's and the dock menu's
     /// are drawn at.
@@ -102,14 +106,7 @@ pub(crate) mod tests {
             anti_webui_md3e::ensure_ready();
             root()
         });
-        ui.handle_event(WindowEvent::Resized {
-            size: SizeI::new(scale.px(800.0), scale.px(200.0)),
-            scale,
-        });
-        ui.handle_event(WindowEvent::Focused(true));
-        ui.update();
-        ui.animate(Instant::now());
-        ui.update();
+        first_frame(&mut ui, SizeI::new(scale.px(800.0), scale.px(200.0)), scale);
         ui
     }
 
@@ -122,40 +119,13 @@ pub(crate) mod tests {
     /// The letters a scene and the layers in it draw in `textMuted`, which
     /// is what the three titles are drawn in, left to right.
     pub(crate) fn titles(scene: &Scene) -> Vec<Letter> {
-        fn of(scene: &Scene, (dx, dy): (f32, f32), all: &mut Vec<Letter>) {
-            for p in &scene.primitives {
-                match p {
-                    Primitive::Glyphs(run) if run.color == color(TEXT_MUTED).snapped() => {
-                        all.extend(run.glyphs.iter().map(|g| (g.id, g.x + dx, g.y + dy)));
-                    }
-                    Primitive::Layer(l) => {
-                        let at = (dx + l.origin.x as f32, dy + l.origin.y as f32);
-                        of(&l.content, at, all);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut all = Vec::new();
-        of(scene, (0.0, 0.0), &mut all);
+        let muted = color(TEXT_MUTED).snapped();
+        let mut all: Vec<Letter> = placed_glyph_runs(scene)
+            .into_iter()
+            .filter(|run| run.color == muted)
+            .flat_map(|run| run.glyphs.into_iter().map(|g| (g.id, g.x, g.y)))
+            .collect();
         all.sort_by(|a, b| a.1.total_cmp(&b.1));
-        all
-    }
-
-    /// The boxes of a scene and of the layers in it, where they are in the
-    /// window.
-    pub(crate) fn quads(scene: &Scene) -> Vec<Quad> {
-        let mut all = Vec::new();
-        for p in &scene.primitives {
-            match p {
-                Primitive::Quad(q) => all.push(q.clone()),
-                Primitive::Layer(l) => all.extend(quads(&l.content).into_iter().map(|mut q| {
-                    q.rect = q.rect.translate(l.origin.x, l.origin.y);
-                    q
-                })),
-                _ => {}
-            }
-        }
         all
     }
 
