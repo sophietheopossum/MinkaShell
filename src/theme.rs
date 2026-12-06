@@ -3,7 +3,6 @@
 //! singleton.
 
 use anti_webui::prelude::*;
-use anti_webui_md3e::{Density, set_density};
 pub use proustite::*;
 
 /// `ground` at 0.92 alpha: bar and menu card background.
@@ -20,8 +19,7 @@ pub fn bar_bg() -> Color {
 /// in their compact sizes, and both widget sets in Proustite. Call before the
 /// first view.
 pub fn install() {
-    set_density(Density::Compact);
-    proustite::install();
+    proustite::install_compact();
 }
 
 /// One line of text in a box at most `max_px` wide: the bar's window title,
