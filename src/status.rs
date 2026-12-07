@@ -819,7 +819,7 @@ pub fn status_body(_state: AppState, monitor: &str) -> Div {
                                     .child(ui_text(
                                         status,
                                         FONT_SIZE - 3.0,
-                                        if is_error { RED } else { TEXT_FAINT },
+                                        if is_error { WARN_AMBER } else { TEXT_FAINT },
                                     )),
                             ),
                     );
