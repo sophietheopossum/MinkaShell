@@ -67,9 +67,7 @@ fn note(text: std::fmt::Arguments) {
 }
 
 fn saved_path() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| PathBuf::from(dir).join(FILE_NAME))
+    Some(minka_dirs::runtime_dir()?.join(FILE_NAME))
 }
 
 /// The bus name in an item's key, if the item is one that can be registered

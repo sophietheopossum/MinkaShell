@@ -14,6 +14,8 @@ doctest = false
 [dependencies]
 # MinkaDE's log line (minka-note/, at the top of the checkout): one write(2) each.
 minka-note = { path = "../minka-note" }
+# Where the state and runtime directories are (src/settings.rs, src/status.rs, src/tray_rescue.rs).
+minka-dirs = { path = "../minka-dirs" }
 # One shell per session ($XDG_RUNTIME_DIR/minkashell.lock), shared with the other apps.
 minka-instance = { path = "../minka-instance" }
 # Where minka-settings.json is, the ScreenPad rule and the readers of the keys the shell

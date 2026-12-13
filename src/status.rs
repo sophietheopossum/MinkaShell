@@ -11,7 +11,6 @@
 
 use crate::bar::assets_dir;
 use crate::menus::menu_card;
-use crate::settings::state_home;
 use crate::state::AppState;
 use crate::theme::*;
 use anti_webui::prelude::*;
@@ -134,7 +133,7 @@ fn app_mute_script() -> PathBuf {
 }
 
 fn stream_properties_path() -> Option<PathBuf> {
-    Some(state_home()?.join("wireplumber/stream-properties"))
+    Some(minka_dirs::state_home()?.join("wireplumber/stream-properties"))
 }
 
 fn run_saved_list(local: Rc<RefCell<StatusLocal>>, frame: Signal<u64>) {
