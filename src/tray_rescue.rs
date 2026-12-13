@@ -141,8 +141,7 @@ pub fn store(saved: &Saved) -> bool {
     let Some(path) = saved_path() else {
         return true;
     };
-    let partial = path.with_extension("partial");
-    std::fs::write(&partial, render(saved)).is_ok() && std::fs::rename(&partial, &path).is_ok()
+    minka_save::write(&path, render(saved)).is_ok()
 }
 
 /// Registers the saved items the current watcher lacks, from a thread of its
