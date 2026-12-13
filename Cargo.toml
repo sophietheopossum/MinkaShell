@@ -21,6 +21,8 @@ minka-instance = { path = "../minka-instance" }
 minka-settings = { path = "../minka-settings" }
 # The list of tray items, saved whole or not at all (src/tray_rescue.rs).
 minka-save = { path = "../minka-save" }
+# The calendar's weekdays and month lengths (src/menus.rs).
+minka-time = { path = "../minka-time" }
 
 # "svg" is not optional here: the window-control buttons (assets/mac-glass-*.svg)
 # and nearly every icon of an SVG icon theme are decoded through it, and without

@@ -66,26 +66,13 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y } as i64;
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = ((m + 9) % 12) as i64;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// Weekday with Monday = 0.
 fn weekday_mon0(y: i32, m: u32, d: u32) -> u32 {
-    let z = days_from_civil(y, m, d);
-    let sun0 = (z + 4).rem_euclid(7) as u32;
-    (sun0 + 6) % 7
+    minka_time::weekday(minka_time::days_from_civil(y.into(), m, d))
 }
 
 fn days_in_month(y: i32, m: u32) -> u32 {
-    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
-    (days_from_civil(ny, nm, 1) - days_from_civil(y, m, 1)) as u32
+    minka_time::days_in_month(y.into(), m)
 }
 
 fn shift_month(y: i32, m: u32, delta: i32) -> (i32, u32) {
