@@ -501,12 +501,10 @@ pub fn start_body(state: AppState, output: Output) -> Div {
 
     let session_row = div().flex().flex_row().justify_center().pb(20.0_f32).child(button_group([
         session_button(state.clone(), "logout", icons::LOGOUT, || {
-            let _ = std::process::Command::new("sh")
-                .args(["-c", "loginctl terminate-session \"$XDG_SESSION_ID\""])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+            let _ = minka_ipc::child::detach(
+                std::process::Command::new("sh")
+                    .args(["-c", "loginctl terminate-session \"$XDG_SESSION_ID\""]),
+            );
         }),
         session_button(state.clone(), "sleep", icons::BEDTIME, || {
             let _ = session().suspend();

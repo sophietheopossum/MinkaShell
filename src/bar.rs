@@ -605,12 +605,8 @@ pub fn updates_pill(state: AppState) -> Div {
         })
         .on_click(move |_| {
             // `minka-syu ui` opens MinkaSyu's window (minka-syu-gui).
-            let _ = std::process::Command::new(settings::syu_bin())
-                .arg("ui")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+            let _ =
+                minka_ipc::child::detach(std::process::Command::new(settings::syu_bin()).arg("ui"));
         })
     }))
 }

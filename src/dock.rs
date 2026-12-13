@@ -754,16 +754,13 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
                                 && !state.reorder_hint_shown.get()
                             {
                                 state.reorder_hint_shown.set(true);
-                                let _ = std::process::Command::new("notify-send")
-                                    .args([
+                                let _ = minka_ipc::child::detach(
+                                    std::process::Command::new("notify-send").args([
                                         "--app-name=MinkaShell",
                                         "Dock order needs a newer ShojiWM",
                                         "Install the current build and start a new session to get windows.reorder.",
-                                    ])
-                                    .stdin(std::process::Stdio::null())
-                                    .stdout(std::process::Stdio::null())
-                                    .stderr(std::process::Stdio::null())
-                                    .spawn();
+                                    ]),
+                                );
                             }
                             release_held(&local, frame);
                         }
