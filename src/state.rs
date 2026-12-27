@@ -1,6 +1,6 @@
 //! Shared shell state: IPC view, menu routing, settings, update counts and
 //! sys usage. What the compositor says is folded in as each event arrives
-//! (`on_news`); one 250ms service ticker polls the rest. Mirrors the QML
+//! (`on_news`); one service ticker, each second, polls the rest. Mirrors the QML
 //! singletons (`ShojiIpc`, `MenuState`, `ShellLayout`, `SyuState`) plus
 //! `SysUsage`'s /proc sampler (read directly here instead of spawning `sh`).
 
@@ -270,24 +270,22 @@ impl AppState {
         }
     }
 
-    /// What is periodic, every 250 ms. The compositor's events are not:
-    /// they are handled as they arrive (`on_news`).
+    /// What is periodic, every second (`TICK`). The compositor's events are
+    /// not: they are handled as they arrive (`on_news`).
     fn service_tick(&self) {
         let tick = self.tick.get() + 1;
         self.tick.set(tick);
 
-        if tick.is_multiple_of(8) {
+        if tick.is_multiple_of(2) {
             self.ipc.probe_if_idle();
             // Two seconds without a window list: the compositor's socket is
             // not answering, and the shell does without knowing.
             self.windows_known.set_if_changed(true);
         }
-        if tick.is_multiple_of(4) {
-            self.poll_settings(false);
-            self.poll_syu(false);
-            self.save_tray_items();
-        }
-        if tick.is_multiple_of(12) {
+        self.poll_settings(false);
+        self.poll_syu(false);
+        self.save_tray_items();
+        if tick.is_multiple_of(3) {
             self.sample_sys_usage();
         }
     }
@@ -373,8 +371,12 @@ impl AppState {
     }
 }
 
+/// The step of the service ticker. Each one wakes the shell, so it is as long
+/// as the shortest thing it is for.
+const TICK: Duration = Duration::from_secs(1);
+
 fn schedule(state: AppState) {
-    set_timeout(Duration::from_millis(250), move || {
+    set_timeout(TICK, move || {
         if !state.view.is_alive() {
             return;
         }
@@ -402,7 +404,7 @@ mod tests {
     use crate::ipc::tests::{ARRIVED, wait};
     use anti_webui::app::headless::start_root_with;
     use anti_webui::core::Ui;
-    use anti_webui::core::window::{WindowId, in_window, take_opens};
+    use anti_webui::core::window::{WindowId, in_window, roots_deadline, take_opens};
     use minka_ipc::fake::Fake;
     use serde_json::{Value, json};
 
@@ -529,6 +531,18 @@ mod tests {
     }
 
     #[test]
+    fn at_rest_the_shell_is_woken_once_a_second() {
+        let fake = Fake::new("shell-rest", session(&["a"]));
+        let before = Instant::now();
+        let Running { state, .. } = shell(&fake);
+        let first = roots_deadline().expect("the ticker is set up");
+        assert!(first >= before + Duration::from_secs(1));
+        // Nor does what the compositor says bring it any nearer.
+        wait("the windows", || state.ipc_ready.get_untracked());
+        assert_eq!(roots_deadline(), Some(first));
+    }
+
+    #[test]
     fn a_view_the_compositor_broadcasts_is_shown_with_no_timer_firing() {
         let fake = Fake::new("shell-broadcast", session(&["a"]));
         let Running { state, .. } = shell(&fake);
@@ -536,8 +550,8 @@ mod tests {
 
         fake.broadcast("workspaces.changed", view(&["a", "b", "c"]));
         wait("the broadcast windows", || shown(&state) == ["a", "b", "c"]);
-        // Only the channel ran. The 250 ms ticker is set up, as in the
-        // shell, and has not fired once: the view changed without it.
+        // Only the channel ran. The ticker is set up, as in the shell, and
+        // has not fired once: the view changed without it.
         assert_eq!(state.tick.get(), 0);
         // A view that is broadcast asks nothing of the compositor.
         assert_eq!(fake.methods(), ["workspaces.get"]);
