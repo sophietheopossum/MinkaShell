@@ -10,10 +10,11 @@ use crate::tray_rescue;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 use minka_ipc::IpcClient;
+use minka_save::Followed;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// AntiWebUI disposes signal owners before running cleanups, so writes from
 /// cleanup hooks can hit dead nodes. Swallow that specific panic there.
@@ -65,8 +66,8 @@ pub struct AppState {
     notifs: Rc<RefCell<Option<NotificationServer>>>,
     reorder_last: Rc<RefCell<Option<ReorderOutcome>>>,
     tick: Rc<Cell<u64>>,
-    settings_mtime: Rc<Cell<Option<SystemTime>>>,
-    syu_mtime: Rc<Cell<Option<SystemTime>>>,
+    settings_file: Rc<Followed>,
+    syu_file: Rc<Followed>,
     prev_cpu: Rc<Cell<Option<(u64, u64)>>>,
     /// The tray items written down for the next shell (see `tray_rescue`).
     tray_saved: Rc<RefCell<tray_rescue::Saved>>,
@@ -98,8 +99,8 @@ impl AppState {
             notifs: Rc::new(RefCell::new(None)),
             reorder_last: Rc::new(RefCell::new(None)),
             tick: Rc::new(Cell::new(0)),
-            settings_mtime: Rc::new(Cell::new(None)),
-            syu_mtime: Rc::new(Cell::new(None)),
+            settings_file: Rc::new(Followed::new(minka_settings::path())),
+            syu_file: Rc::new(Followed::new(settings::syu_state_path())),
             prev_cpu: Rc::new(Cell::new(None)),
             tray_saved: Rc::new(RefCell::new(Vec::new())),
             focus_hold_until: Rc::new(Cell::new(None)),
@@ -205,8 +206,8 @@ impl AppState {
         let saved = tray_rescue::load();
         *self.tray_saved.borrow_mut() = saved.clone();
         tray_rescue::rescue_in_background(saved);
-        self.poll_settings(true);
-        self.poll_syu(true);
+        self.poll_settings();
+        self.poll_syu();
         self.sample_sys_usage();
         schedule(self.clone());
     }
@@ -282,8 +283,8 @@ impl AppState {
             // not answering, and the shell does without knowing.
             self.windows_known.set_if_changed(true);
         }
-        self.poll_settings(false);
-        self.poll_syu(false);
+        self.poll_settings();
+        self.poll_syu();
         self.save_tray_items();
         if tick.is_multiple_of(3) {
             self.sample_sys_usage();
@@ -302,28 +303,16 @@ impl AppState {
         }
     }
 
-    fn poll_settings(&self, force: bool) {
-        let Some(path) = minka_settings::path() else {
-            return;
-        };
-        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if !force && mtime == self.settings_mtime.get() {
-            return;
+    fn poll_settings(&self) {
+        if self.settings_file.changed() {
+            self.settings.set_if_changed(Settings::load());
         }
-        self.settings_mtime.set(mtime);
-        self.settings.set_if_changed(Settings::load());
     }
 
-    fn poll_syu(&self, force: bool) {
-        let Some(path) = settings::syu_state_path() else {
-            return;
-        };
-        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if !force && mtime == self.syu_mtime.get() {
-            return;
+    fn poll_syu(&self) {
+        if self.syu_file.changed() {
+            self.syu.set_if_changed(SyuState::load());
         }
-        self.syu_mtime.set(mtime);
-        self.syu.set_if_changed(SyuState::load());
     }
 
     fn sample_sys_usage(&self) {

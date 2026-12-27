@@ -21,7 +21,8 @@ minka-instance = { path = "../minka-instance" }
 # Where minka-settings.json is, the ScreenPad rule and the readers of the keys the shell
 # shares with MinkaConf, MinkaMon and the compositor (src/settings.rs).
 minka-settings = { path = "../minka-settings" }
-# The list of tray items, saved whole or not at all (src/tray_rescue.rs).
+# The list of tray items, saved whole or not at all (src/tray_rescue.rs), and the settings,
+# read again when they have changed (src/state.rs).
 minka-save = { path = "../minka-save" }
 # The calendar's weekdays and month lengths (src/menus.rs).
 minka-time = { path = "../minka-time" }
