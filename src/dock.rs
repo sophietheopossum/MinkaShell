@@ -7,9 +7,9 @@
 //! absolutely positioned at Row-equivalent slots plus the plan's shifts.
 
 use crate::bar::{app_icon_path, track_hover};
-use crate::ipc::Win;
+use crate::ipc::{Win, WorkspaceView};
 use crate::settings;
-use crate::state::AppState;
+use crate::state::{AppState, screens};
 use crate::theme::*;
 use anti_webui::core::geometry::RectI;
 use anti_webui::prelude::*;
@@ -265,7 +265,7 @@ pub fn same_members(
 // ---------------------------------------------------------------------------
 // Dock model, rebuilt from the IPC view on every change (as in QML).
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct DockModel {
     pub ids: Vec<String>,
     pub by_id: HashMap<String, Win>,
@@ -355,36 +355,62 @@ fn slots_for(ids: &[String], widths: &HashMap<String, f32>, model: &DockModel) -
     slots
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ChipStyle {
     lifted: bool,
     cancel_armed: bool,
     dimmed: bool,
 }
 
+/// What a chip shows of its window. A chip is built again when any of this
+/// is something else, and only then: the row's list has it for its key.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Chip {
+    id: String,
+    label: String,
+    icon: Option<PathBuf>,
+    focused: bool,
+    style: ChipStyle,
+}
+
+/// The row as it is drawn. How wide it is, is `row_w` in `dock_body`.
+#[derive(Default, PartialEq)]
+struct Row {
+    chips: Vec<Chip>,
+    /// How far along the row each window's chip is.
+    lefts: HashMap<String, f32>,
+    /// Where a dragged chip would land, and how wide it is.
+    landing: Option<(f32, f32)>,
+    /// Where the lines between the groups are.
+    lines: Vec<f32>,
+}
+
 /// A window's chip, `left` along the row: its icon, if it has one, and its
 /// title. The chip is as wide as what is in it, which `on_resized` hands to
-/// the row (`DockLocal::widths`).
+/// the row (`DockLocal::widths`). `left` is tracked: a chip beside one that
+/// grew moves along and is not built again.
 fn chip_view(
     local: Rc<RefCell<DockLocal>>,
     frame: Signal<u64>,
-    id: String,
-    win: Win,
-    icon: Option<PathBuf>,
-    left: f32,
-    style: ChipStyle,
+    chip: Chip,
+    left: impl Fn() -> f32 + 'static,
 ) -> Div {
-    let ChipStyle {
-        lifted,
-        cancel_armed,
-        dimmed,
-    } = style;
+    let Chip {
+        id: measure_id,
+        label,
+        icon,
+        focused,
+        style:
+            ChipStyle {
+                lifted,
+                cancel_armed,
+                dimmed,
+            },
+    } = chip;
     let hovered = signal(false);
-    let focused = win.focused;
-    let measure_id = id.clone();
     let chip = div()
         .absolute()
-        .left(left)
+        .dyn_style(move |s| s.left(left()))
         .top(if lifted { 2.0 } else { 4.0 })
         .h(CHIP_H)
         .rounded(8.0_f32)
@@ -438,7 +464,7 @@ fn chip_view(
     let chip = chip.child(one_line(
         TITLE_MAX_W,
         ui_text(
-            win.label(),
+            label,
             FONT_SIZE - 1.0,
             if lifted || focused { TEXT } else { TEXT_MUTED },
         ),
@@ -458,44 +484,63 @@ fn chip_view(
 /// could shrink and never grow. (A wrapped title did the same and broke in
 /// two, which is why the title has not wrapped since.) Here every chip has
 /// the room to be measured as wide as it is.
-fn chip_room(total: f32) -> Div {
+fn chip_room(total: Signal<f32>) -> Div {
     div()
         .absolute()
         .left(0.0)
         .top(0.0)
         .h(STRIP_H)
-        .w(total.max(CHIP_ROOM))
+        .dyn_style(move |s| s.w(total.get().max(CHIP_ROOM)))
 }
 
 /// The row of chips, `total` wide, which is what the scroller takes its
 /// extent from. `placed` is what it holds (the chips, and what is drawn
 /// under and between them), each placed by hand from the row's left end, in
 /// the room the chips are laid out in (`chip_room`).
-fn strip_row(total: f32, placed: Vec<Div>) -> Div {
+fn strip_row(total: Signal<f32>, placed: impl IntoView) -> Div {
     div()
         .relative()
         .h(STRIP_H)
-        .dyn_style(move |s| s.w(total))
-        .child(chip_room(total).children(placed))
+        .dyn_style(move |s| s.w(total.get()))
+        .child(chip_room(total).child(placed))
 }
 
-pub fn dock_model(state: &AppState, monitor: &str) -> DockModel {
-    let duo = settings::duo_mode(&state.settings.get_untracked(), &outputs());
+/// The windows with a chip in `monitor`'s dock, in chip order, each with its
+/// monitor's name and its workspace: the monitor's own, or in Duo, where one
+/// dock is for all of them, every monitor's.
+fn windows_in<'a>(
+    view: &'a WorkspaceView,
+    duo: bool,
+    monitor: &'a str,
+) -> impl Iterator<Item = (&'a str, i64, &'a Win)> {
+    view.monitors
+        .iter()
+        .filter(move |mon| duo || mon.name == monitor)
+        .flat_map(|mon| mon.workspaces.iter().map(move |ws| (mon, ws)))
+        .flat_map(|(mon, ws)| {
+            ws.windows
+                .iter()
+                .map(move |win| (mon.name.as_str(), ws.index, win))
+        })
+}
+
+/// Whether `monitor`'s dock has any chip. With none there is no dock.
+pub fn has_windows(state: &AppState, duo: bool, monitor: &str) -> bool {
+    state
+        .view
+        .with(|view| windows_in(view, duo, monitor).next().is_some())
+}
+
+fn dock_model(state: &AppState, monitor: &str) -> DockModel {
+    let duo = state.settings.with(|s| settings::duo_mode(s, &screens()));
     state.view.with(|view| {
         let mut model = DockModel::default();
-        for mon in &view.monitors {
-            if !duo && mon.name != monitor {
-                continue;
-            }
-            for ws in &mon.workspaces {
-                for win in &ws.windows {
-                    model.ids.push(win.id.clone());
-                    model
-                        .group_of
-                        .insert(win.id.clone(), format!("{}:{}", mon.name, ws.index));
-                    model.by_id.insert(win.id.clone(), win.clone());
-                }
-            }
+        for (mon, index, win) in windows_in(view, duo, monitor) {
+            model.ids.push(win.id.clone());
+            model
+                .group_of
+                .insert(win.id.clone(), format!("{mon}:{index}"));
+            model.by_id.insert(win.id.clone(), win.clone());
         }
         model
     })
@@ -669,16 +714,22 @@ fn edge_tick(
 pub fn dock_body(state: AppState, output: Output) -> Div {
     let monitor = output.name.clone();
     let local: Rc<RefCell<DockLocal>> = Rc::new(RefCell::new(DockLocal {
-        was_duo: settings::duo_mode(&state.settings.get_untracked(), &outputs()),
+        was_duo: settings::duo_mode(&state.settings.get_untracked(), &screens()),
         ..DockLocal::default()
     }));
     let frame: Signal<u64> = signal(0);
     let scroller = node_ref();
-    let duo = settings::duo_mode(&state.settings.get_untracked(), &outputs());
+    let duo = settings::duo_mode(&state.settings.get_untracked(), &screens());
     let output_w = output.logical_size.width as f32;
+    // The compositor tells of every change on any monitor. What follows this
+    // runs again only when one of this dock's own windows changed.
+    let model = {
+        let (state, monitor) = (state.clone(), monitor.clone());
+        memo(move || dock_model(&state, &monitor))
+    };
 
     // Geometry the layout follows. These are signals of their own because
-    // `frame` rebuilds every chip, which a scroll step must not do.
+    // `frame` plans the whole row again, which a scroll step must not do.
     // The chip row's width (QML chipRow.width).
     let row_w: Signal<f32> = signal(0.0);
     // The viewport the row scrolls in.
@@ -704,14 +755,11 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
     {
         let state = state.clone();
         let local = Rc::clone(&local);
-        let monitor = monitor.clone();
         effect(move || {
-            let _view = state.view.get();
             let seq = state.reorder_seq.get();
-            let duo = settings::duo_mode(&state.settings.get_untracked(), &outputs());
-            let model = dock_model(&state, &monitor);
+            let duo = state.settings.with(|s| settings::duo_mode(s, &screens()));
             let mut bump = false;
-            {
+            model.with(|model| {
                 let mut local = local.borrow_mut();
                 if duo != local.was_duo {
                     local.was_duo = duo;
@@ -739,7 +787,7 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
                     local.held = None;
                     bump = true;
                 }
-            }
+            });
             if seq != local.borrow().last_reorder_seq {
                 local.borrow_mut().last_reorder_seq = seq;
                 if let Some(outcome) = state.last_reorder() {
@@ -773,16 +821,11 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
         });
     }
 
-    let strip_state = state.clone();
+    // What the row holds, planned again whenever a window of the dock's or
+    // `local` changes.
+    let row: Signal<Row> = signal(Row::default());
     let strip_local = Rc::clone(&local);
-    let strip_monitor = monitor.clone();
-    // The chip row. A scroller takes its extent from its direct children
-    // only, and a dyn_view is a fragment, so the row it builds (`strip_row`),
-    // which carries the row's width, counts as the scroller's child. (Wrapped
-    // in a box as wide as the viewport, the row had nothing to scroll.)
-    let chips = dyn_view(move || {
-        let _ = frame.get();
-        let model = dock_model(&strip_state, &strip_monitor);
+    let plan_row = move |model: &DockModel| {
         let offset = scroller.scroll_offset().x;
         let (shown, slots, shifts, plan, drag_id, cancel_armed, pending_id, total) = {
             let mut local = strip_local.borrow_mut();
@@ -795,10 +838,10 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
                 }
                 _ => model.ids.clone(),
             };
-            let slots = slots_for(&shown, &local.widths, &model);
+            let slots = slots_for(&shown, &local.widths, model);
             let total = slots.last().map_or(0.0, |s| s.x + s.w);
             // A drag's plan holds indices into the list it was made
-            // from, and this render also runs when the window list
+            // from, and the row is also planned when the window list
             // changes with the pointer held still. Remake the plan for
             // the list being drawn, as the QML's viewChanged() did
             // through refreshShifts(), and keep it for the release. It
@@ -824,7 +867,7 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
                     pending_plan(
                         &model.ids,
                         &model.group_of,
-                        &slots_for(&model.ids, &local.widths, &model),
+                        &slots_for(&model.ids, &local.widths, model),
                         &held.mv,
                     )
                     .and_then(|p| {
@@ -856,22 +899,10 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
             .as_ref()
             .and_then(|id| model.group_of.get(id))
             .cloned();
-        // What the row holds, in the order it is drawn: where a dragged chip
-        // would land, then each chip, after the line that starts its group.
-        let mut placed: Vec<Div> = Vec::new();
-        if let Some(plan) = &plan {
-            placed.push(
-                div()
-                    .absolute()
-                    .left(plan.landing_x)
-                    .top(4.0)
-                    .w(plan.width)
-                    .h(CHIP_H)
-                    .rounded(8.0_f32)
-                    .border(1.0_f32)
-                    .border_color(color(RED_DIM)),
-            );
-        }
+        let mut planned = Row {
+            landing: plan.map(|plan| (plan.landing_x, plan.width)),
+            ..Row::default()
+        };
         for (i, id) in shown.iter().enumerate() {
             let Some(win) = model.by_id.get(id) else {
                 continue;
@@ -880,34 +911,73 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
             let shift = shifts.get(id).copied().unwrap_or(0.0);
             let group_start = i > 0 && model.group_of.get(id) != model.group_of.get(&shown[i - 1]);
             if group_start && drag_id.is_none() && pending_id.is_none() {
-                placed.push(
-                    div()
-                        .absolute()
-                        .left(slot.x + shift - 4.0)
-                        .top(12.0)
-                        .w(1.0)
-                        .h(16.0)
-                        .bg(color(LINE)),
-                );
+                planned.lines.push(slot.x + shift - 4.0);
             }
             let lifted = drag_id.as_deref() == Some(id.as_str());
             let dimmed = drag_group.is_some() && model.group_of.get(id) != drag_group.as_ref();
-            placed.push(chip_view(
-                Rc::clone(&strip_local),
-                frame,
-                id.clone(),
-                win.clone(),
-                app_icon_path(&win.app_id, 40),
-                slot.x + shift,
-                ChipStyle {
+            planned.lefts.insert(id.clone(), slot.x + shift);
+            planned.chips.push(Chip {
+                id: id.clone(),
+                label: win.label().to_owned(),
+                icon: app_icon_path(&win.app_id, 40),
+                focused: win.focused,
+                style: ChipStyle {
                     lifted,
-                    cancel_armed,
+                    // Only the lifted chip shows it.
+                    cancel_armed: lifted && cancel_armed,
                     dimmed,
                 },
-            ));
+            });
         }
-        strip_row(total, placed)
+        row.set_if_changed(planned);
+    };
+    effect(move || {
+        let _ = frame.get();
+        model.with(&plan_row);
     });
+
+    // Under the chips: where a dragged chip would land, and the lines
+    // between the groups, which stand in the gaps.
+    let marks = memo(move || row.with(|row| (row.landing, row.lines.clone())));
+    let marks = dyn_view(move || {
+        let (landing, lines) = marks.get();
+        let landing = landing.map(|(left, width)| {
+            div()
+                .absolute()
+                .left(left)
+                .top(4.0)
+                .w(width)
+                .h(CHIP_H)
+                .rounded(8.0_f32)
+                .border(1.0_f32)
+                .border_color(color(RED_DIM))
+        });
+        let lines = lines.into_iter().map(|left| {
+            div()
+                .absolute()
+                .left(left)
+                .top(12.0)
+                .w(1.0)
+                .h(16.0)
+                .bg(color(LINE))
+        });
+        landing.into_iter().chain(lines).collect::<Vec<_>>()
+    });
+    let chip_local = Rc::clone(&local);
+    let chips = for_each(
+        move || row.with(|row| row.chips.clone()),
+        Chip::clone,
+        move |chip| {
+            let id = chip.id.clone();
+            // A chip that has just gone is still asked, once.
+            let left = move || row.with(|row| row.lefts.get(&id).copied().unwrap_or(0.0));
+            chip_view(Rc::clone(&chip_local), frame, chip, left)
+        },
+    );
+    // The scroller takes its extent from its direct children only, so the
+    // row, which carries the width, is its child. (Wrapped in a box as wide
+    // as the viewport, the row had nothing to scroll.)
+    let strip = strip_row(row_w, fragment([marks, chips.into_view()]));
 
     // Strip-wide pointer handling (QML's stripArea). Handlers live on a
     // transparent overlay above the chips so chips can rebuild freely.
@@ -1203,7 +1273,7 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
                 }
             }
         })
-        .child(chips);
+        .child(strip);
 
     // The viewport: as wide as the row while that fits, so the body can
     // centre it, and squeezed to the track by the body's flex row once it
@@ -1340,24 +1410,26 @@ pub fn dock_body(state: AppState, output: Output) -> Div {
     // DockMenu: a view popup anchored at the chip centre.
     let menu_state = state.clone();
     let menu_local = Rc::clone(&local);
+    // The window it is for, that window's title, and where it hangs from. The
+    // menu stays as it is while they do, whatever the row does under it.
+    let menu = {
+        let local = Rc::clone(&local);
+        memo(move || {
+            let _ = frame.get();
+            let local = local.borrow();
+            let id = local.menu_win.clone()?;
+            let label = model.with(|model| Some(model.by_id.get(&id)?.label().to_owned()))?;
+            Some((id, label, local.menu_anchor_x))
+        })
+    };
     root.child(dyn_view(move || {
-        let _ = frame.get();
-        let (menu_id, anchor_x) = {
-            let local = menu_local.borrow();
-            (local.menu_win.clone(), local.menu_anchor_x)
-        };
-        let Some(menu_id) = menu_id else {
-            return div();
-        };
-        let model = dock_model(&menu_state, &monitor);
-        let Some(win) = model.by_id.get(&menu_id) else {
+        let Some((menu_id, label, anchor_x)) = menu.get() else {
             return div();
         };
         let close_state = menu_state.clone();
-        let close_id = menu_id.clone();
         let dismiss_local = Rc::clone(&menu_local);
-        let card = menu_card(win.label(), move || {
-            close_state.ipc.close_window(&close_id);
+        let card = menu_card(&label, move || {
+            close_state.ipc.close_window(&menu_id);
             dismiss_local.borrow_mut().menu_win = None;
             frame.update(|n| *n += 1);
         });
@@ -1419,9 +1491,11 @@ fn menu_card(title: &str, on_close: impl Fn() + 'static) -> Div {
 mod tests {
     use super::*;
     use crate::theme::tests::*;
+    use anti_webui::app::headless::placed_glyph_runs;
     use anti_webui::core::Ui;
-    use anti_webui::core::geometry::Scale;
+    use anti_webui::core::geometry::{Scale, SizeI};
     use anti_webui::core::scene::Scene;
+    use anti_webui::core::tree::NodeId;
 
     fn setup() -> (Vec<String>, HashMap<String, String>, Vec<Slot>) {
         let ids: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
@@ -1552,6 +1626,121 @@ mod tests {
         assert!(pending_plan(&ids, &empty, &slots, &mv).is_some());
     }
 
+    /// The dock of "eDP-1" in a session.
+    fn dock(view: WorkspaceView) -> (Ui, AppState) {
+        following(view, |state| {
+            let output = Output {
+                name: "eDP-1".into(),
+                logical_size: SizeI::new(800, 600),
+                ..Output::default()
+            };
+            dock_body(state, output)
+        })
+    }
+
+    /// The boxes and the letters of a frame: all that a dock draws but its
+    /// icons' pictures.
+    fn drawn(scene: &Scene) -> String {
+        format!("{:?}\n{:?}", quads(scene), placed_glyph_runs(scene))
+    }
+
+    #[test]
+    fn only_the_chip_of_a_window_that_changed_is_built_again() {
+        let view = |b: &'static str, focused: &str| {
+            let windows = [
+                ("a", "first", focused == "a"),
+                ("b", b, focused == "b"),
+                ("c", "last", focused == "c"),
+            ];
+            windows_on(&[("eDP-1", &[&windows])])
+        };
+        let (mut ui, state) = dock(view("one", "a"));
+        let before = texts(&ui);
+        let said = |texts: &[(NodeId, String, i32)]| -> Vec<String> {
+            texts.iter().map(|(_, text, _)| text.clone()).collect()
+        };
+        assert_eq!(said(&before), ["first", "one", "last"]);
+
+        // A title grows: its chip is another, and the one after it moves on.
+        state.view.set(view("a longer title", "a"));
+        settled(&mut ui);
+        let grown = texts(&ui);
+        assert_eq!(said(&grown), ["first", "a longer title", "last"]);
+        assert_eq!((grown[0].0, grown[2].0), (before[0].0, before[2].0));
+        assert!(grown[2].2 - grown[0].2 > before[2].2 - before[0].2 + 20);
+
+        // The keyboard goes from the first to the last.
+        state.view.set(view("a longer title", "c"));
+        settled(&mut ui);
+        let moved = texts(&ui);
+        assert_eq!(moved[1], grown[1]);
+        assert!(moved[0].0 != grown[0].0 && moved[2].0 != grown[2].0);
+    }
+
+    #[test]
+    fn a_window_on_another_monitor_leaves_the_dock_at_rest() {
+        let view = |elsewhere: &'static str| {
+            windows_on(&[
+                ("eDP-1", &[&[("a", "first", true)]]),
+                ("DP-1", &[&[("b", elsewhere, false)]]),
+            ])
+        };
+        let (ui, state) = dock(view("one"));
+        assert!(!ui.needs_redraw());
+        state.view.set(view("two"));
+        assert!(!ui.needs_redraw());
+    }
+
+    /// Chips that stay as they are must come out as if the whole dock had
+    /// been built for the windows there are now.
+    #[test]
+    fn a_dock_that_followed_the_windows_looks_like_a_new_one() {
+        let views: &[&[&[Shown]]] = &[
+            &[
+                &[("a", "first", true), ("b", "", false)],
+                &[("c", LONG, false)],
+            ],
+            &[
+                &[("a", "first", false), ("b", SHORT, true)],
+                &[("c", LONG, false)],
+            ],
+            &[
+                &[("b", SHORT, true)],
+                &[("c", "last", false), ("a", "first", false)],
+            ],
+            &[
+                &[("n", "new", true), ("b", SHORT, false)],
+                &[("c", "last", false)],
+            ],
+            &[&[], &[("c", "last", false)]],
+            &[&[]],
+            &[
+                &[("a", "first", true), ("b", "", false)],
+                &[("c", LONG, false)],
+            ],
+        ];
+        let (mut ui, state) = dock(windows_on(&[("eDP-1", views[0])]));
+        for (at, view) in views.iter().enumerate() {
+            let view = windows_on(&[("eDP-1", view)]);
+            state.view.set(view.clone());
+            let (mut new, _) = dock(view);
+            let (followed, new) = (settled(&mut ui), settled(&mut new));
+            assert_eq!(drawn(&followed), drawn(&new), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_dock_is_there_for_the_windows_it_would_show() {
+        let view = windows_on(&[
+            ("eDP-1", &[&[], &[]]),
+            ("DP-1", &[&[], &[("a", "one", true)]]),
+        ]);
+        let (_ui, state) = dock(view);
+        assert!(!has_windows(&state, false, "eDP-1"));
+        assert!(has_windows(&state, false, "DP-1"));
+        assert!(has_windows(&state, true, "eDP-1"), "Duo has one for all");
+    }
+
     /// A chip alone in a row `row_w` wide, as the strip builds the two, on a
     /// `Ui` with no window, and the dock's notes, where the width the chip
     /// is measured at goes.
@@ -1564,19 +1753,19 @@ mod tests {
         let local: Rc<RefCell<DockLocal>> = Rc::default();
         let (notes, title) = (Rc::clone(&local), title.to_owned());
         let ui = headless(scale, move || {
-            let win = Win {
+            let chip = Chip {
                 id: "w".into(),
-                title,
-                ..Win::default()
+                label: title,
+                icon: icon.then(|| PathBuf::from(NO_PICTURE)),
+                focused: false,
+                style: ChipStyle {
+                    lifted: false,
+                    cancel_armed: false,
+                    dimmed: false,
+                },
             };
-            let style = ChipStyle {
-                lifted: false,
-                cancel_armed: false,
-                dimmed: false,
-            };
-            let icon = icon.then(|| PathBuf::from(NO_PICTURE));
-            let chip = chip_view(notes, signal(0), "w".into(), win, icon, 0.0, style);
-            div().size_full().child(strip_row(row_w, vec![chip]))
+            let chip = chip_view(notes, signal(0), chip, || 0.0);
+            div().size_full().child(strip_row(signal(row_w), chip))
         });
         (ui, local)
     }

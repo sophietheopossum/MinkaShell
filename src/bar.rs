@@ -3,9 +3,10 @@
 
 use crate::ipc::Win;
 use crate::settings;
-use crate::state::{AppState, MenuKind, cleanup_write};
+use crate::state::{AppState, MenuKind, cleanup_write, screens};
 use crate::theme::*;
 use anti_webui::prelude::*;
+use anti_webui::shell::icon_path;
 use anti_webui::shell::prelude::*;
 use anti_webui_md3e::components::{
     ButtonSize, ButtonStyle, IconButtonStyle, Ink, icon_toggle_button, sized_icon, styled_button,
@@ -43,16 +44,19 @@ pub fn assets_dir() -> PathBuf {
 /// Heuristic desktop-entry icon for a compositor app_id (usually bare and
 /// arbitrarily cased; `Apps::get` wants the exact id).
 pub fn app_icon_path(app_id: &str, size: u32) -> Option<PathBuf> {
-    let all = apps().all();
-    let entry = all.iter().find(|a| {
-        a.id.eq_ignore_ascii_case(app_id)
-            || a.id
-                .trim_end_matches(".desktop")
-                .eq_ignore_ascii_case(app_id)
+    // Only the icon's name is taken out of the list, which `with` holds:
+    // its file is looked for once the list is free again.
+    let icon = apps().with(|all| {
+        let entry = all.iter().find(|a| {
+            a.id.eq_ignore_ascii_case(app_id)
+                || a.id
+                    .trim_end_matches(".desktop")
+                    .eq_ignore_ascii_case(app_id)
+        });
+        entry.and_then(|a| a.icon.clone())
     });
-    entry
-        .and_then(|a| a.icon_path(size))
-        .or_else(|| anti_webui::shell::icon_path("application-x-executable", size))
+    icon.and_then(|name| icon_path(&name, size))
+        .or_else(|| icon_path("application-x-executable", size))
 }
 
 /// Hover tracking that survives owner disposal ordering (same pattern as
@@ -78,7 +82,7 @@ pub fn track_hover(view: Div, hovered: Signal<bool>) -> Div {
 }
 
 fn focused_now(state: &AppState, monitor: &str) -> Option<Win> {
-    let duo = settings::duo_mode(&state.settings.get(), &outputs());
+    let duo = state.settings.with(|s| settings::duo_mode(s, &screens()));
     state.view.with(|v| v.focused_window(duo, monitor))
 }
 
@@ -179,11 +183,12 @@ pub fn workspaces(state: AppState, monitor: String, wrap: bool) -> impl IntoView
 }
 
 pub fn focused_title(state: AppState, monitor: String) -> Div {
-    let view_state = state.clone();
-    div().child(dyn_view(move || {
-        let focused = focused_now(&view_state, &monitor);
-        title_row(focused.map(|win| (app_icon_path(&win.app_id, 32), win.title)))
-    }))
+    // The compositor tells of every change to any window. The row is built
+    // again only when what it shows is something else.
+    let shown = memo(move || {
+        focused_now(&state, &monitor).map(|win| (app_icon_path(&win.app_id, 32), win.title))
+    });
+    div().child(dyn_view(move || title_row(shown.get())))
 }
 
 /// The focused window's icon, if it has one, and its title, in a row at most
@@ -238,16 +243,22 @@ fn control_button(body: &'static str, glyph: &'static str, on_click: impl Fn() +
 }
 
 pub fn window_controls(state: AppState, monitor: String) -> Div {
-    let view_state = state.clone();
+    // What the buttons act on: (id, minimised, maximised). They are the same
+    // buttons while that is the same, whatever the window's title does, so a
+    // press on one is not lost to a title that changes before its release.
+    let acting_on = {
+        let state = state.clone();
+        memo(move || {
+            focused_now(&state, &monitor).map(|win| (win.id, win.minimized, win.maximized))
+        })
+    };
     div().child(dyn_view(move || {
         let row = div().flex().flex_row().items_center().gap(6.0_f32);
-        let Some(win) = focused_now(&view_state, &monitor) else {
+        let Some((id, minimized, maximized)) = acting_on.get() else {
             return row;
         };
-        let min_state = view_state.clone();
-        let min_win = win.clone();
-        let max_state = view_state.clone();
-        let max_win = win.clone();
+        let (min_state, max_state) = (state.clone(), state.clone());
+        let max_id = id.clone();
         row.child(control_button(
             "mac-glass-minimize.svg",
             "mac-glass-minus.svg",
@@ -257,24 +268,22 @@ pub fn window_controls(state: AppState, monitor: String) -> Div {
                 // once the menu closes. So this click only closes the menu.
                 if min_state.start_menu_open() {
                     min_state.close_all_menus();
-                } else if min_win.minimized {
-                    min_state.ipc.activate_window(&min_win.id);
+                } else if minimized {
+                    min_state.ipc.activate_window(&id);
                 } else {
-                    min_state.ipc.minimize_window(&min_win.id);
+                    min_state.ipc.minimize_window(&id);
                 }
             },
         ))
         .child(control_button(
             "mac-glass-maximize.svg",
-            if win.maximized {
+            if maximized {
                 "mac-glass-shrink.svg"
             } else {
                 "mac-glass-expand.svg"
             },
             move || {
-                max_state
-                    .ipc
-                    .maximize_window(&max_win.id, !max_win.maximized);
+                max_state.ipc.maximize_window(&max_id, !maximized);
             },
         ))
     }))
@@ -675,6 +684,7 @@ mod tests {
     use super::*;
     use crate::theme::tests::*;
     use anti_webui::core::Ui;
+    use anti_webui::core::event::{Modifiers, WindowEvent};
     use anti_webui::core::geometry::Scale;
 
     /// The bar's title row for a window titled `title`, held as
@@ -691,6 +701,58 @@ mod tests {
                 .gap(12.0_f32)
                 .child(div().child(title_row(Some((icon, title.to_owned())))))
         })
+    }
+
+    #[test]
+    fn the_bars_title_is_built_again_only_when_it_shows_something_else() {
+        let view = |mine: &'static str, other: &'static str| {
+            windows_on(&[("eDP-1", &[&[("a", mine, true), ("b", other, false)]])])
+        };
+        let (mut ui, state) = following(view("one", "two"), |state| {
+            focused_title(state, "eDP-1".into())
+        });
+        let before = texts(&ui);
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].1, "one");
+
+        state.view.set(view("one", "three"));
+        assert!(!ui.needs_redraw(), "it is not the focused window's title");
+        assert_eq!(texts(&ui), before);
+
+        state.view.set(view("four", "three"));
+        settled(&mut ui);
+        assert_eq!(texts(&ui)[0].1, "four");
+    }
+
+    /// The press and the release that make a click are taken by one button. A
+    /// terminal can change its title many times a second.
+    #[test]
+    fn a_click_on_a_window_control_outlives_a_change_of_the_title() {
+        let view = |title: &'static str| windows_on(&[("eDP-1", &[&[("a", title, true)]])]);
+        let (mut ui, state) = following(view("one"), |state| {
+            div().child(window_controls(state, "eDP-1".into()))
+        });
+        // With the start menu open, minimising closes it instead.
+        state.open_menu.set(Some(("eDP-1".into(), MenuKind::Start)));
+        let position = PointF::new(8.0, 8.0);
+        let modifiers = Modifiers::default();
+        ui.handle_event(WindowEvent::PointerMoved {
+            position,
+            modifiers,
+        });
+        for pressed in [true, false] {
+            assert!(state.start_menu_open());
+            ui.handle_event(WindowEvent::PointerButton {
+                position,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+                time: 0,
+            });
+            state.view.set(view("two"));
+            painted(&mut ui);
+        }
+        assert!(!state.start_menu_open());
     }
 
     #[test]

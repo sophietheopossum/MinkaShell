@@ -65,10 +65,17 @@ pub fn elide(text: &str, max_px: f32, font_size: f32) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ipc::{Monitor, Win, Workspace, WorkspaceView};
+    use crate::settings::{Settings, SyuState};
+    use crate::state::AppState;
     use anti_webui::app::headless::{first_frame, placed_glyph_runs};
     use anti_webui::core::Ui;
     use anti_webui::core::geometry::{Scale, SizeI};
     use anti_webui::core::scene::Scene;
+    use anti_webui::core::tree::{NodeId, NodeKind, with_doc};
+    use anti_webui::core::window::in_window;
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::time::Instant;
 
     // The boxes of a scene and of the layers in it, where they are in the
@@ -114,6 +121,87 @@ pub(crate) mod tests {
     pub(crate) fn painted(ui: &mut Ui) -> Scene {
         ui.update();
         ui.paint(Instant::now())
+    }
+
+    /// The frame `ui` comes to rest at: what a layout measures can ask for
+    /// one more.
+    pub(crate) fn settled(ui: &mut Ui) -> Scene {
+        for _ in 0..8 {
+            let scene = painted(ui);
+            if !ui.needs_redraw() {
+                return scene;
+            }
+        }
+        panic!("it goes on asking for frames");
+    }
+
+    /// The texts of `ui`, left to right: the node each is, what it says, and
+    /// where it starts. A text that is still the same node is in a view that
+    /// was not built again.
+    pub(crate) fn texts(ui: &Ui) -> Vec<(NodeId, String, i32)> {
+        let mut all: Vec<(NodeId, String, i32)> = in_window(ui.window(), || {
+            with_doc(|d| {
+                let texts = d.nodes.iter().filter_map(|(id, node)| match &node.kind {
+                    NodeKind::Text(text) => Some((id, text.text.clone(), node.abs.x)),
+                    _ => None,
+                });
+                texts.collect()
+            })
+        });
+        all.sort_by_key(|(_, _, left)| *left);
+        all
+    }
+
+    /// A window, by its id, its title and whether it has the keyboard.
+    pub(crate) type Shown<'a> = (&'a str, &'a str, bool);
+
+    /// What the compositor says of a session with these windows, by monitor
+    /// and workspace.
+    pub(crate) fn windows_on(monitors: &[(&str, &[&[Shown]])]) -> WorkspaceView {
+        let workspace = |(at, windows): (usize, &&[Shown])| Workspace {
+            index: at as i64 + 1,
+            active: at == 0,
+            window_count: windows.len() as i64,
+            windows: windows
+                .iter()
+                .map(|(id, title, focused)| Win {
+                    id: (*id).to_owned(),
+                    title: (*title).to_owned(),
+                    focused: *focused,
+                    ..Win::default()
+                })
+                .collect(),
+            ..Workspace::default()
+        };
+        WorkspaceView {
+            current_monitor: monitors[0].0.to_owned(),
+            monitors: monitors
+                .iter()
+                .map(|(name, workspaces)| Monitor {
+                    name: (*name).to_owned(),
+                    workspaces: workspaces.iter().enumerate().map(workspace).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// What `body` builds for a shell that shows `view`, as `headless` lays
+    /// it out, and that shell's state.
+    pub(crate) fn following(
+        view: WorkspaceView,
+        body: impl FnOnce(AppState) -> Div + 'static,
+    ) -> (Ui, AppState) {
+        let kept = Rc::new(RefCell::new(None));
+        let given = Rc::clone(&kept);
+        let mut ui = headless(Scale::ONE, move || {
+            let state = AppState::with(Settings::default(), SyuState::default());
+            state.view.set(view);
+            *given.borrow_mut() = Some(state.clone());
+            body(state)
+        });
+        settled(&mut ui);
+        let state = kept.borrow_mut().take().expect("the root was built");
+        (ui, state)
     }
 
     /// The letters a scene and the layers in it draw in `textMuted`, which

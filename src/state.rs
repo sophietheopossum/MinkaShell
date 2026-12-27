@@ -82,7 +82,7 @@ impl AppState {
 
     /// The state over these settings and updates: `new` reads them from
     /// their files, and a test makes them up.
-    fn with(settings: Settings, syu: SyuState) -> Self {
+    pub(crate) fn with(settings: Settings, syu: SyuState) -> Self {
         Self {
             ipc: IpcController::new(),
             view: signal(WorkspaceView::default()),
@@ -387,12 +387,12 @@ fn schedule(state: AppState) {
 /// own the first time it is asked for them, so a test is given the ones it
 /// names instead (`tests::SCREENS`) and never opens one.
 #[cfg(not(test))]
-fn screens() -> Vec<Output> {
+pub(crate) fn screens() -> Vec<Output> {
     outputs()
 }
 
 #[cfg(test)]
-fn screens() -> Vec<Output> {
+pub(crate) fn screens() -> Vec<Output> {
     tests::SCREENS.with(|screens| screens.borrow().clone())
 }
 

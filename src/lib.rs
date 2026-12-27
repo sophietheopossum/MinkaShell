@@ -113,7 +113,7 @@ fn install_dock_and_side_panel(state: AppState) {
                 let all = outputs();
                 let duo = settings::duo_mode(&settings_now, &all);
                 let here = settings::show_bar_on(&settings_now, &all, &output);
-                let dock = here && !dock::dock_model(&state, &output.name).ids.is_empty();
+                let dock = here && dock::has_windows(&state, duo, &output.name);
                 (dock, duo && here && state.windows_known.get(), duo)
             })
         };
